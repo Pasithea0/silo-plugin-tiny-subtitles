@@ -1,0 +1,12 @@
+# Build output
+/plugin
+/dist/
+/data/
+*.zip
+*.sha256
+
+# Worker scratch
+worker/node_modules/
+worker/package-lock.json
+worker/npm-debug.log*
+worker/models/

@@ -1,0 +1,73 @@
+name: Release
+
+# Tags publish installable plugin packages. Each one is a zip the host accepts
+# under Admin → Plugins: `plugin`, `manifest.json` with the binary's checksum,
+# and the Node worker beside them.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Determine the version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            version="$(git describe --tags --always | sed 's/^v//')"
+            echo "version=${version}" >> "$GITHUB_OUTPUT"
+            echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test before releasing
+        run: go test ./...
+
+      - name: Build packages
+        run: VERSION="${{ steps.version.outputs.version }}" make package-all
+
+      - name: Note the packages in the release body
+        run: |
+          {
+            echo "## Install"
+            echo
+            echo "Download the zip for your platform and upload it under **Admin → Plugins** in Silo."
+            echo "The upgrade path is the same file: upload the new version and the host replaces the installation."
+            echo
+            echo "| Platform | Package |"
+            echo "| --- | --- |"
+            for path in dist/*.zip; do
+              name="$(basename "$path")"
+              case "$name" in
+                *linux-amd64*) platform="Linux x86_64" ;;
+                *linux-arm64*) platform="Linux ARM64" ;;
+                *) platform="$name" ;;
+              esac
+              echo "| $platform | \`$name\` |"
+            done
+          } > release-notes.md
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          body_path: release-notes.md
+          files: |
+            dist/*.zip
+            dist/*.sha256
+          generate_release_notes: true

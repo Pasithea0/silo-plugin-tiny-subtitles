@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "gofmt needed on:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+      - name: Check the worker script parses
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: node --check the worker
+        run: node --check worker/worker.mjs
+
+      - name: Check the manifest loads
+        run: |
+          go build -o /tmp/plugin .
+          /tmp/plugin manifest > /tmp/manifest.json
+          python3 - <<'PY'
+          import json
+          manifest = json.load(open('/tmp/manifest.json'))
+          assert manifest['plugin_id'] == 'pasithea.tiny-subtitles', manifest['plugin_id']
+          assert manifest['silo_api_version'] == 'v1'
+          assert len(manifest['checksum']) == 64, manifest['checksum']
+          capabilities = {c['type'] for c in manifest['capabilities']}
+          assert capabilities == {'http_routes.v1', 'scheduled_task.v1'}, capabilities
+          assert manifest['metadata']['configuration_check'] is True
+          print('manifest ok:', manifest['plugin_id'], manifest['version'])
+          PY
+
+  package:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Build installable packages
+        run: VERSION=0.0.0-ci make package-all
+
+      - name: Check the archive layout the host requires
+        run: |
+          python3 - <<'PY'
+          import glob, zipfile
+          for path in glob.glob('dist/*.zip'):
+              with zipfile.ZipFile(path) as archive:
+                  names = set(archive.namelist())
+                  assert 'plugin' in names, (path, names)
+                  assert 'manifest.json' in names, (path, names)
+                  assert 'worker/worker.mjs' in names, (path, names)
+                  print(path, '->', sorted(names))
+          PY

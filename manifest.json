@@ -1,0 +1,298 @@
+{
+  "plugin_id": "pasithea.tiny-subtitles",
+  "version": "0.1.0",
+  "checksum": "__CHECKSUM__",
+  "silo_api_version": "v1",
+  "presentation": {
+    "display_name": "Tiny Subtitles",
+    "summary": "Generates subtitles for Silo on your own hardware: a local speech model transcribes the audio, then Desert Ant Align snaps every word to the waveform.",
+    "description_markdown": "Tiny Subtitles answers Silo's own AI subtitle pipeline as an OpenAI-compatible transcription endpoint, so Silo keeps doing the work it already does well: cutting the audio, building cues, storing the track, and streaming it to Apple, Android, Jellyfin and web players, including session-attached jobs that caption something while it plays.\n\nThe speech recognition runs on the server that hosts Silo, not in the cloud. Two engines are available:\n\n- **Voz** (Desert Ant, default): an on-device recognizer with word-level timings, installed by the plugin itself with the host's own npm.\n- **Endpoint**: a local Whisper server you already run (speaches, whisper.cpp's server). Point the plugin at it and it adds Align on top.\n\nEither way, **Align** (Desert Ant, ~1.2 MB) then corrects each word's start and end against the audio. On the Desert Ant benchmark that takes raw recognizer word timings from 100.8 ms mean error to 45.0 ms, which is the difference between a caption that lights up on the word and one that is a beat behind it. Align covers English, Spanish, French, Italian, Portuguese, German, Japanese, Korean and Chinese; other languages keep the recognizer's own timings.\n\nNothing but the model weights, which are downloaded once, ever leaves the server.",
+    "setup_markdown": "1. Install the plugin (upload the release zip under **Admin → Plugins**).\n2. Open the plugin's settings page and press **Check Connection**. The first run installs the worker's Node packages and downloads the models; the plugin's **Tiny Subtitles** page (Admin → Plugins → Tiny Subtitles) shows the progress.\n3. In **Admin Settings → AI Services**, add a provider with base URL `http://127.0.0.1:8899/v1`, declare the speech-to-text capability, and pick the model name shown on the plugin page (default `on-device-align`).\n4. Set `ai.asr_model` to that model name, choose the provider for speech-to-text, and turn on **Create subtitles from audio** (`subtitle_ai.transcribe_enabled`).\n5. Use **Create subtitles from audio** on any title, or start a live transcription from the player, and the track is generated on this machine.\n\nThe Silo server image already ships Node 24 for its Jellyfin Web installer, so the default engine needs no extra software. If the plugin runs on a host without node, set `node_path`, or switch the engine to `endpoint` and point it at a local Whisper server.",
+    "homepage_url": "https://github.com/Pasithea0/silo-plugin-tiny-subtitles",
+    "source_url": "https://github.com/Pasithea0/silo-plugin-tiny-subtitles",
+    "support_url": "https://github.com/Pasithea0/silo-plugin-tiny-subtitles/issues",
+    "changelog_url": "https://github.com/Pasithea0/silo-plugin-tiny-subtitles/releases",
+    "publisher_name": "Pasithea0",
+    "publisher_url": "https://github.com/Pasithea0",
+    "license_spdx": "Apache-2.0"
+  },
+  "supported_platforms": [
+    {
+      "os": "linux",
+      "arch": "amd64"
+    },
+    {
+      "os": "linux",
+      "arch": "arm64"
+    }
+  ],
+  "metadata": {
+    "configuration_check": true
+  },
+  "capabilities": [
+    {
+      "type": "http_routes.v1",
+      "id": "status",
+      "display_name": "Tiny Subtitles",
+      "description": "Status page: engine, worker, models and the last chunks transcribed."
+    },
+    {
+      "type": "scheduled_task.v1",
+      "id": "warm",
+      "display_name": "Warm models",
+      "description": "Install the worker's Node packages and load the speech and refinement models.",
+      "metadata": {
+        "display_name": "Tiny Subtitles: warm models",
+        "description": "Install the worker's Node packages and load the Desert Ant models into memory."
+      }
+    }
+  ],
+  "http_routes": [
+    {
+      "id": "status",
+      "method": "GET",
+      "path": "/status",
+      "access": "admin",
+      "navigable": true,
+      "navigation_label": "Tiny Subtitles",
+      "navigation_kind": "admin"
+    }
+  ],
+  "global_config_schema": [
+    {
+      "key": "settings",
+      "title": "Tiny Subtitles",
+      "description": "Choose the recognizer, the word-timestamp refinement, and where the plugin listens.",
+      "json_schema": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"engine\":{\"type\":\"string\"},\"asr_endpoint\":{\"type\":\"string\"},\"asr_endpoint_model\":{\"type\":\"string\"},\"asr_endpoint_api_key\":{\"type\":\"string\"},\"refine\":{\"type\":\"boolean\"},\"model_name\":{\"type\":\"string\"},\"listen_host\":{\"type\":\"string\"},\"listen_port\":{\"type\":\"integer\"},\"api_token\":{\"type\":\"string\"},\"node_path\":{\"type\":\"string\"},\"npm_path\":{\"type\":\"string\"},\"data_dir\":{\"type\":\"string\"},\"model_dir\":{\"type\":\"string\"},\"max_audio_seconds\":{\"type\":\"integer\"},\"request_timeout_seconds\":{\"type\":\"integer\"},\"worker_concurrency\":{\"type\":\"integer\"},\"auto_provision\":{\"type\":\"boolean\"},\"keep_warm\":{\"type\":\"boolean\"},\"license_endpoint\":{\"type\":\"string\"},\"app_id\":{\"type\":\"string\"}}}",
+      "required": false,
+      "admin_form": {
+        "submit_label": "Save Tiny Subtitles",
+        "fields": [
+          {
+            "key": "engine",
+            "label": "Recognizer",
+            "description": "Voz runs on this machine. Endpoint uses a local Whisper server you already run.",
+            "control": "ADMIN_FORM_CONTROL_SELECT",
+            "default_value": "voz",
+            "options": [
+              {
+                "value": "voz",
+                "label": "Voz (on this machine)",
+                "description": "Desert Ant Voz, 337 MB of weights, downloaded once."
+              },
+              {
+                "value": "endpoint",
+                "label": "Local Whisper endpoint",
+                "description": "Any OpenAI-compatible /v1/audio/transcriptions server."
+              }
+            ]
+          },
+          {
+            "key": "asr_endpoint",
+            "label": "Transcription endpoint base URL",
+            "description": "For example http://127.0.0.1:8000/v1 (speaches, whisper.cpp's server).",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "placeholder": "http://127.0.0.1:8000/v1",
+            "show_when": [
+              {
+                "field": "engine",
+                "equals": ["endpoint"]
+              }
+            ]
+          },
+          {
+            "key": "asr_endpoint_model",
+            "label": "Endpoint model name",
+            "description": "The model field your server expects, for example whisper-1 or Systran/faster-whisper-large-v3.",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "default_value": "whisper-1",
+            "show_when": [
+              {
+                "field": "engine",
+                "equals": ["endpoint"]
+              }
+            ]
+          },
+          {
+            "key": "asr_endpoint_api_key",
+            "label": "Endpoint API key",
+            "description": "Only if your server asks for one.",
+            "control": "ADMIN_FORM_CONTROL_PASSWORD",
+            "secret": true,
+            "show_when": [
+              {
+                "field": "engine",
+                "equals": ["endpoint"]
+              }
+            ]
+          },
+          {
+            "key": "refine",
+            "label": "Refine word timings with Align",
+            "description": "Desert Ant Align corrects each word's start and end against the audio. Works for de, en, es, fr, it, ja, ko, pt and zh.",
+            "control": "ADMIN_FORM_CONTROL_SWITCH",
+            "default_value": true
+          },
+          {
+            "key": "model_name",
+            "label": "Model name Silo sends",
+            "description": "The model id this endpoint advertises; Silo puts it in ai.asr_model.",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "default_value": "on-device-align"
+          },
+          {
+            "key": "listen_host",
+            "label": "Listen address",
+            "description": "Keep 127.0.0.1 when Silo runs on this host. Use 0.0.0.0 to let another machine reach it.",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "default_value": "127.0.0.1"
+          },
+          {
+            "key": "listen_port",
+            "label": "Listen port",
+            "description": "The port the OpenAI-compatible endpoint binds.",
+            "control": "ADMIN_FORM_CONTROL_NUMBER",
+            "default_value": 8899
+          },
+          {
+            "key": "api_token",
+            "label": "Shared token",
+            "description": "Optional. When set, every request must carry it as a bearer token.",
+            "control": "ADMIN_FORM_CONTROL_PASSWORD",
+            "secret": true
+          },
+          {
+            "key": "node_path",
+            "label": "Node executable",
+            "description": "Where node lives. The Silo server image ships one at /usr/local/bin/node.",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "default_value": "node"
+          },
+          {
+            "key": "npm_path",
+            "label": "npm executable",
+            "description": "Used to install the worker's packages.",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "default_value": "npm"
+          },
+          {
+            "key": "data_dir",
+            "label": "Data directory",
+            "description": "Where the worker, its packages and the models live. Point it at persistent storage to keep them across plugin updates.",
+            "control": "ADMIN_FORM_CONTROL_TEXT"
+          },
+          {
+            "key": "model_dir",
+            "label": "Model directory",
+            "description": "Where the downloaded weights live. Defaults to <data directory>/models.",
+            "control": "ADMIN_FORM_CONTROL_TEXT"
+          },
+          {
+            "key": "auto_provision",
+            "label": "Install worker packages automatically",
+            "description": "Run npm install on first start, and after a change of engine.",
+            "control": "ADMIN_FORM_CONTROL_SWITCH",
+            "default_value": true
+          },
+          {
+            "key": "keep_warm",
+            "label": "Load models at startup",
+            "description": "Loads the models when the plugin starts, instead of on the first subtitle request.",
+            "control": "ADMIN_FORM_CONTROL_SWITCH",
+            "default_value": true
+          },
+          {
+            "key": "worker_concurrency",
+            "label": "Parallel audio workers",
+            "description": "How many Node workers may transcribe at once. Each one holds its own copy of the models in memory.",
+            "control": "ADMIN_FORM_CONTROL_NUMBER",
+            "default_value": 1,
+            "validation": {
+              "has_min": true,
+              "min": 1,
+              "has_max": true,
+              "max": 8
+            }
+          },
+          {
+            "key": "max_audio_seconds",
+            "label": "Largest accepted chunk (seconds)",
+            "description": "Silo sends chunks of at most 600 seconds. Raise this only if you lowered Silo's own chunk length setting.",
+            "control": "ADMIN_FORM_CONTROL_NUMBER",
+            "default_value": 900
+          },
+          {
+            "key": "request_timeout_seconds",
+            "label": "Request timeout (seconds)",
+            "description": "How long one chunk may take before it is given up on.",
+            "control": "ADMIN_FORM_CONTROL_NUMBER",
+            "default_value": 1200
+          },
+          {
+            "key": "license_endpoint",
+            "label": "Desert Ant license endpoint",
+            "description": "Advanced. Leave empty for the default. Set it only to point the SDKs at your own endpoint.",
+            "control": "ADMIN_FORM_CONTROL_TEXT"
+          },
+          {
+            "key": "app_id",
+            "label": "Reported app id",
+            "description": "The name the Desert Ant SDKs report when they load a model.",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "default_value": "silo-on-device-subtitles"
+          }
+        ],
+        "sections": [
+          {
+            "key": "recognizer",
+            "title": "Recognizer",
+            "description": "Where the words come from.",
+            "field_keys": [
+              "engine",
+              "asr_endpoint",
+              "asr_endpoint_model",
+              "asr_endpoint_api_key"
+            ]
+          },
+          {
+            "key": "align",
+            "title": "Word timestamps",
+            "field_keys": ["refine", "model_name"]
+          },
+          {
+            "key": "endpoint",
+            "title": "Endpoint",
+            "description": "What Silo's AI provider points at.",
+            "field_keys": ["listen_host", "listen_port", "api_token"]
+          },
+          {
+            "key": "worker",
+            "title": "Worker and models",
+            "collapsible": true,
+            "field_keys": [
+              "node_path",
+              "npm_path",
+              "data_dir",
+              "model_dir",
+              "auto_provision",
+              "keep_warm",
+              "worker_concurrency"
+            ]
+          },
+          {
+            "key": "advanced",
+            "title": "Advanced",
+            "collapsible": true,
+            "collapsed_default": true,
+            "field_keys": [
+              "max_audio_seconds",
+              "request_timeout_seconds",
+              "license_endpoint",
+              "app_id"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
