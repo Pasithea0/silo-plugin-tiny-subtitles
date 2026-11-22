@@ -8,6 +8,8 @@
 package cues
 
 import (
+	"math"
+	"sort"
 	"strings"
 )
 
@@ -72,21 +74,43 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-// Build groups words into cues. Words must already be ordered by start time;
-// the caller drops empty ones.
+// Build groups words into cues. Words need not arrive ordered: a recognizer
+// and Align both refine a word's start independently of its neighbours, so
+// Build sorts them and repairs timings as it goes. Every cue it returns is
+// usable as a subtitle span: it starts at or after zero and it ends after it
+// starts, which is what Silo validates before it accepts a chunk.
 func Build(words []Word, options Options) []Segment {
 	opts := options.withDefaults()
 	clean := make([]Word, 0, len(words))
 	for _, word := range words {
 		text := strings.TrimSpace(word.Text)
-		if text == "" || word.End < word.Start {
+		if text == "" || !finite(word.Start) || !finite(word.End) {
 			continue
 		}
-		clean = append(clean, Word{Text: text, Start: word.Start, End: word.End})
+		start, end := word.Start, word.End
+		// A recognizer or Align can place a word slightly before the first
+		// sample of the audio it was given. A cue may not start before zero,
+		// and Silo fails the whole chunk when one does.
+		if start < 0 {
+			start = 0
+		}
+		if end <= 0 {
+			continue
+		}
+		if end < start {
+			end = start
+		}
+		clean = append(clean, Word{Text: text, Start: start, End: end})
 	}
 	if len(clean) == 0 {
 		return nil
 	}
+	sort.SliceStable(clean, func(i, j int) bool {
+		if clean[i].Start != clean[j].Start {
+			return clean[i].Start < clean[j].Start
+		}
+		return clean[i].End < clean[j].End
+	})
 
 	var (
 		segments []Segment
@@ -144,8 +168,10 @@ func applyMinimumDuration(segments []Segment, opts Options) {
 		if segments[i].End-segments[i].Start >= opts.MinDuration {
 			continue
 		}
+		// Extend by at most MinDuration, and never into the next cue: a short
+		// cue followed by a long silence must not hang over that silence.
 		limit := segments[i].End + opts.MinDuration
-		if i+1 < len(segments) {
+		if i+1 < len(segments) && segments[i+1].Start < limit {
 			limit = segments[i+1].Start
 		}
 		if limit > segments[i].End {
@@ -155,6 +181,12 @@ func applyMinimumDuration(segments []Segment, opts Options) {
 			segments[i].End = segments[i].Start + opts.MinDuration
 		}
 	}
+}
+
+// finite reports whether a timing can be written as a JSON number and
+// compared: NaN and the infinities cannot.
+func finite(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0)
 }
 
 func join(words []Word) string {

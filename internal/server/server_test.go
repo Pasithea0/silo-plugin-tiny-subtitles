@@ -123,6 +123,13 @@ func configEntries(values map[string]any) ([]*pluginv1.ConfigEntry, error) {
 // postTranscription sends one multipart transcription request.
 func postTranscription(t *testing.T, handler http.Handler, fields map[string]string, body []byte, token string) *httptest.ResponseRecorder {
 	t.Helper()
+	return postTranscriptionAs(t, handler, "chunk00001.wav", fields, body, token)
+}
+
+// postTranscriptionAs is postTranscription with a chosen upload name, which is
+// how the stub worker is told which chunk it is answering for.
+func postTranscriptionAs(t *testing.T, handler http.Handler, filename string, fields map[string]string, body []byte, token string) *httptest.ResponseRecorder {
+	t.Helper()
 	var buffer bytes.Buffer
 	writer := multipart.NewWriter(&buffer)
 	for key, value := range fields {
@@ -130,7 +137,7 @@ func postTranscription(t *testing.T, handler http.Handler, fields map[string]str
 			t.Fatalf("write field: %v", err)
 		}
 	}
-	part, err := writer.CreateFormFile("file", "chunk00001.wav")
+	part, err := writer.CreateFormFile("file", filename)
 	if err != nil {
 		t.Fatalf("create form file: %v", err)
 	}
@@ -206,6 +213,30 @@ func TestTranscriptionVerboseJSON(t *testing.T) {
 	}
 	if payload.Segments[0].End < payload.Segments[0].Start {
 		t.Error("a segment ended before it started")
+	}
+}
+
+// TestChunkEdgeWordStartStillAnswers proves the whole path — upload, spool,
+// pipeline, cues, verbose_json — cannot produce the response Silo refused in
+// the field: a recognizer word whose start Align put slightly before zero. Silo
+// treats such a segment as an unusable chunk and fails the whole job without
+// retrying, so the endpoint has to fit it to the audio instead.
+func TestChunkEdgeWordStartStillAnswers(t *testing.T) {
+	server := newTestServer(t, map[string]any{"refine": false})
+	recorder := postTranscriptionAs(t, server.Handler(), "edge-chunk00007.wav", map[string]string{
+		"model":           "on-device-align",
+		"response_format": "verbose_json",
+	}, []byte("RIFF....WAVEfmt "), "")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+
+	var payload any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if reason := siloRejects(t, payload); reason != "" {
+		t.Fatalf("Silo would reject the chunk: %s\n%s", reason, recorder.Body.String())
 	}
 }
 

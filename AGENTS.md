@@ -29,6 +29,16 @@ worker (`worker/worker.mjs`) that owns both models.
   client calls an absolute base URL, so the plugin binds one
   (`listen_host`/`listen_port`) instead of relying on the host's HTTP route
   proxy. `http_routes.v1` exists only for the status page.
+- **The host stops a lazily started plugin after 30 minutes idle** (only
+  `network_access_provider` installations are resident), and an out-of-band HTTP
+  call cannot wake it again: that is why `keepProcessAlive` makes one cheap host
+  call every ten minutes. Never remove it to "clean up" — without it the first
+  subtitle job after a quiet spell fails as unreachable.
+- **Silo rejects a whole chunk when one segment it carries has `start < 0` or
+  `end <= start`**, and a rejected chunk fails the entire job without a retry.
+  Timings are fitted to the audio in `internal/pipeline` and again in
+  `internal/server` before they are answered; Align really does put the first
+  word of a chunk slightly before zero.
 - Node ≥ 20 is required for the worker, and the packages are installed with the
   host's npm into the plugin's data directory rather than vendored (they are
   ~600 MB unpacked).

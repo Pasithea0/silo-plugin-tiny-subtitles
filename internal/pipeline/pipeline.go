@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 
 	"github.com/Pasithea0/silo-plugin-tiny-subtitles/internal/asr"
@@ -156,6 +157,14 @@ func (p *Pipeline) Run(ctx context.Context, request Request) (*Result, error) {
 		}
 	}
 
+	// Nothing may sit outside the audio Silo sent: a cue before zero or past
+	// the end of the chunk is not something a player can show. The recognizer
+	// and Align both work on their own windows and can land a word on either
+	// side of the boundary.
+	if result.DurationSeconds > 0 {
+		words = clampWords(words, result.DurationSeconds)
+	}
+
 	switch {
 	case len(words) > 0:
 		result.Words = words
@@ -167,9 +176,13 @@ func (p *Pipeline) Run(ctx context.Context, request Request) (*Result, error) {
 		// The endpoint returned segments but no word timings: pass its own
 		// segmentation through rather than inventing one.
 		for _, segment := range inlineSegments {
+			start, end := clampSpan(segment.Start, segment.End, result.DurationSeconds)
+			if end <= start {
+				continue
+			}
 			result.Segments = append(result.Segments, cues.Segment{
-				Start: segment.Start,
-				End:   segment.End,
+				Start: start,
+				End:   end,
 				Text:  segment.Text,
 			})
 		}
@@ -207,6 +220,42 @@ func (p *Pipeline) refine(ctx context.Context, request Request, language string,
 		return nil, "", fmt.Errorf("align returned %d words for %d", len(out), len(words))
 	}
 	return out, "", nil
+}
+
+// clampWords keeps every word inside the audio Silo sent. A word Align landed
+// before the first sample is moved to zero; one that starts past the end of the
+// chunk cannot be timed at all and is dropped.
+func clampWords(words []cues.Word, duration float64) []cues.Word {
+	out := make([]cues.Word, 0, len(words))
+	for _, word := range words {
+		start, end := clampSpan(word.Start, word.End, duration)
+		if end <= 0 || (duration > 0 && start >= duration) {
+			continue
+		}
+		out = append(out, cues.Word{Text: word.Text, Start: start, End: end})
+	}
+	return out
+}
+
+// clampSpan fits one span into [0, duration]. It reports 0, 0 for a span that
+// cannot be expressed at all, so callers can drop it.
+func clampSpan(start, end, duration float64) (float64, float64) {
+	if math.IsNaN(start) || math.IsInf(start, 0) || math.IsNaN(end) || math.IsInf(end, 0) {
+		return 0, 0
+	}
+	if start < 0 {
+		start = 0
+	}
+	if end < start {
+		end = start
+	}
+	if duration > 0 && end > duration {
+		end = duration
+		if end < start {
+			end = start
+		}
+	}
+	return start, end
 }
 
 func recognizerError(engine string, err error) error {

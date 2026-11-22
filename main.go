@@ -21,6 +21,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/types/known/structpb"
 
@@ -142,15 +143,34 @@ func supervise(
 		stopListen = cancel
 		address = wanted
 		go func() {
-			if err := srv.Listen(listenCtx, settings); err != nil {
+			// The host can still be holding the port from the process it
+			// replaced, and Silo reaches this endpoint over plain HTTP: a
+			// listener that gave up once would stay dead until the operator
+			// saved the settings again. Retry until the address changes or the
+			// plugin stops.
+			delay := time.Second
+			for {
+				err := srv.Listen(listenCtx, settings)
+				if listenCtx.Err() != nil {
+					return
+				}
 				logger.Error("the transcription endpoint stopped", "error", err)
 				application.NoteListenError(err)
+				select {
+				case <-listenCtx.Done():
+					return
+				case <-time.After(delay):
+				}
+				if delay < 30*time.Second {
+					delay *= 2
+				}
 			}
 		}()
 	}
 
 	bind()
 	application.Start(ctx)
+	go keepProcessAlive(ctx, logger)
 	for {
 		select {
 		case <-ctx.Done():
@@ -161,6 +181,39 @@ func supervise(
 		case <-reconfigured:
 			bind()
 			application.Start(ctx)
+		}
+	}
+}
+
+// keepProcessAlive keeps this plugin process from being stopped as idle.
+//
+// The host starts a plugin lazily and stops it again after half an hour with no
+// plugin traffic. Silo's AI provider, though, calls the transcription endpoint
+// over plain HTTP on an absolute base URL: that request never reaches the host,
+// so it cannot wake a stopped process, and the operator sees "The server
+// couldn't reach the AI provider" on the first attempt of a session — until
+// something else (opening this plugin's page, saving its settings) starts the
+// process again and the retry works. A cheap host call well inside the idle
+// window keeps the endpoint answering.
+func keepProcessAlive(ctx context.Context, logger *slog.Logger) {
+	const interval = 10 * time.Minute
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		host := runtime.Host()
+		if host == nil {
+			continue
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		_, err := host.GetHostInfo(callCtx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			logger.Debug("host keep-alive failed", "error", err)
 		}
 	}
 }

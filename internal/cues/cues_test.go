@@ -114,7 +114,11 @@ func TestBuildSkipsEmptyWords(t *testing.T) {
 	}
 }
 
-func TestBuildIgnoresInvertedTimings(t *testing.T) {
+func TestBuildRepairsInvertedTimings(t *testing.T) {
+	// A word whose end precedes its start has no usable span, but its text is
+	// still what was said: it is kept as a zero-length word at its start
+	// instead of being dropped, and the cue it lands in is stretched to a
+	// readable minimum.
 	words := []Word{
 		{Text: "ok", Start: 1, End: 1.4},
 		{Text: "broken", Start: 3, End: 2},
@@ -122,10 +126,77 @@ func TestBuildIgnoresInvertedTimings(t *testing.T) {
 	}
 	segments := Build(words, Options{})
 	if len(segments) != 2 {
-		t.Fatalf("segments = %d, want the inverted word dropped: %+v", len(segments), segments)
+		t.Fatalf("segments = %d, want 2: %+v", len(segments), segments)
 	}
-	if segments[1].Text != "fine" {
+	if segments[1].Text != "broken fine" {
 		t.Errorf("second segment = %q", segments[1].Text)
+	}
+	if segments[1].Start != 3 {
+		t.Errorf("second segment starts at %v, want the word's own start", segments[1].Start)
+	}
+	if segments[1].End <= segments[1].Start {
+		t.Errorf("second segment has no span: %+v", segments[1])
+	}
+}
+
+func TestBuildKeepsCuesInsideTheAudio(t *testing.T) {
+	// Align can nudge a word before the first sample of the chunk it was given.
+	// Silo rejects a whole chunk whose segment starts below zero, so no cue may.
+	segments := Build([]Word{
+		{Text: "start", Start: -0.08, End: 0.30},
+		{Text: "of", Start: 0.32, End: 0.50},
+		{Text: "speech.", Start: 0.52, End: 0.90},
+	}, Options{})
+	if len(segments) == 0 {
+		t.Fatal("no segments")
+	}
+	for _, segment := range segments {
+		if segment.Start < 0 {
+			t.Errorf("segment %+v starts before the audio", segment)
+		}
+		if segment.End <= segment.Start {
+			t.Errorf("segment %+v has no span", segment)
+		}
+	}
+	if segments[0].Start != 0 {
+		t.Errorf("first cue starts at %v, want 0", segments[0].Start)
+	}
+	if segments[0].Words[0].Start != 0 {
+		t.Errorf("first word starts at %v, want 0", segments[0].Words[0].Start)
+	}
+}
+
+func TestBuildOrdersWordsItWasGiven(t *testing.T) {
+	// Align refines each word against the audio on its own, so the words can
+	// come back out of order; a cue built from them must still be monotonic.
+	segments := Build([]Word{
+		{Text: "third.", Start: 2.0, End: 2.4},
+		{Text: "first", Start: 0.0, End: 0.4},
+		{Text: "second", Start: 1.0, End: 1.4},
+	}, Options{})
+	previous := -1.0
+	for _, segment := range segments {
+		if segment.Start < previous {
+			t.Errorf("cue starts at %v, before the previous cue at %v", segment.Start, previous)
+		}
+		previous = segment.Start
+	}
+	if len(segments) == 0 || !strings.HasPrefix(segments[0].Text, "first") {
+		t.Fatalf("first cue = %+v, want it to begin with the earliest word", segments)
+	}
+}
+
+func TestMinimumDurationDoesNotSwallowSilence(t *testing.T) {
+	// A short cue followed by a long pause must not stretch over the pause.
+	segments := Build([]Word{
+		{Text: "yes.", Start: 0.0, End: 0.2},
+		{Text: "later.", Start: 12.0, End: 12.4},
+	}, Options{})
+	if len(segments) != 2 {
+		t.Fatalf("segments = %+v, want 2", segments)
+	}
+	if segments[0].End > 1.5 {
+		t.Errorf("first cue ends at %v, want it to stay near its own word", segments[0].End)
 	}
 }
 

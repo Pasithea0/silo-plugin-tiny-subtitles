@@ -214,6 +214,42 @@ func TestSpeechFreeChunkIsEmptyNotBroken(t *testing.T) {
 	}
 }
 
+// TestChunkBoundaryTimingsAreFittedToTheAudio: an endpoint whose segment starts
+// before the chunk or runs past it must not put that span into the result. Align
+// does the same thing to word starts, which is what failed whole jobs at a chunk
+// boundary.
+func TestChunkBoundaryTimingsAreFittedToTheAudio(t *testing.T) {
+	server := fakeEndpoint(t, `{"language":"en","duration":30,
+	  "segments":[{"start":-0.4,"end":2,"text":"Carried over"},
+	              {"start":29.2,"end":31.5,"text":"and on"}]}`)
+	defer server.Close()
+
+	settings := config.Defaults()
+	settings.Engine = config.EngineEndpoint
+	pipe := &Pipeline{Settings: settings, Endpoint: &asr.Endpoint{BaseURL: server.URL, Model: "whisper-1"}}
+	result, err := pipe.Run(context.Background(), Request{AudioPath: audioFile(t)})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(result.Segments) != 2 {
+		t.Fatalf("segments = %+v, want both kept", result.Segments)
+	}
+	for _, segment := range result.Segments {
+		if segment.Start < 0 {
+			t.Errorf("segment %+v starts before the audio", segment)
+		}
+		if segment.End > result.DurationSeconds {
+			t.Errorf("segment %+v ends past the audio", segment)
+		}
+		if segment.End <= segment.Start {
+			t.Errorf("segment %+v has no span", segment)
+		}
+	}
+	if result.Segments[0].Start != 0 {
+		t.Errorf("first segment starts at %v, want 0", result.Segments[0].Start)
+	}
+}
+
 func TestReadyReportsMissingPieces(t *testing.T) {
 	cases := []struct {
 		name     string

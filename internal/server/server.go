@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/Pasithea0/silo-plugin-tiny-subtitles/internal/app"
 	"github.com/Pasithea0/silo-plugin-tiny-subtitles/internal/config"
+	"github.com/Pasithea0/silo-plugin-tiny-subtitles/internal/cues"
 	"github.com/Pasithea0/silo-plugin-tiny-subtitles/internal/pipeline"
 	"github.com/Pasithea0/silo-plugin-tiny-subtitles/internal/srt"
 )
@@ -219,11 +221,25 @@ func (s *Server) handleTranscription(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		record.Error = err.Error()
 		s.app().RecordRequest(record)
+		s.log().Warn("transcription failed",
+			"error", err,
+			"audio_seconds", record.AudioSeconds,
+			"words", record.Words,
+			"millis", total.Milliseconds(),
+		)
 		writeError(w, http.StatusBadGateway, "transcription_failed", err.Error())
 		return
 	}
 	s.app().RecordRequest(record)
-	s.writeTranscription(w, settings, result, responseFormat)
+	s.log().Info("transcribed chunk",
+		"engine", record.Engine,
+		"audio_seconds", record.AudioSeconds,
+		"words", record.Words,
+		"cues", record.Cues,
+		"refine_seconds", record.RefineSeconds,
+		"millis", total.Milliseconds(),
+	)
+	s.writeTranscription(w, result, responseFormat)
 }
 
 // spool writes the uploaded audio to the plugin's temp directory, where the
@@ -252,7 +268,7 @@ func (s *Server) spool(settings config.Settings, upload multipart.File, header *
 	return path.Name(), nil
 }
 
-func (s *Server) writeTranscription(w http.ResponseWriter, settings config.Settings, result *pipeline.Result, format string) {
+func (s *Server) writeTranscription(w http.ResponseWriter, result *pipeline.Result, format string) {
 	switch strings.ToLower(format) {
 	case "text":
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -264,49 +280,67 @@ func (s *Server) writeTranscription(w http.ResponseWriter, settings config.Setti
 		w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
 		_, _ = io.WriteString(w, srt.FormatVTT(result.Segments))
 	case "verbose_json":
-		writeJSON(w, http.StatusOK, verboseJSON(result))
+		payload, repaired := verboseJSON(result)
+		if repaired > 0 {
+			s.log().Warn("repaired cue timings before answering Silo",
+				"segments", len(result.Segments),
+				"repaired", repaired,
+				"audio_seconds", result.DurationSeconds,
+			)
+		}
+		writeJSON(w, http.StatusOK, payload)
 	case "json", "":
 		writeJSON(w, http.StatusOK, map[string]any{"text": result.Text, "language": result.Language})
 	default:
 		writeError(w, http.StatusBadRequest, "invalid_request",
 			fmt.Sprintf("Unsupported response_format %q. Use verbose_json, json, text, srt or vtt.", format))
 	}
-	_ = settings
 }
+
+// shortestCue is how long a repaired cue is made when its own span is unusable.
+const shortestCue = 0.05
 
 // verboseJSON renders OpenAI's verbose_json: segments with nested word timings,
 // which is what Silo parses. A chunk with no speech returns an empty segment
 // array and no text, which Silo accepts as speech-free.
-func verboseJSON(result *pipeline.Result) map[string]any {
+//
+// Silo validates every segment it receives and treats one bad span as a failed
+// chunk, which fails the whole subtitle job and is not retried: `start < 0` or
+// `end <= start` on any cue with text is enough. The repair below makes that
+// impossible to emit — a word Align nudged a few milliseconds before zero, or a
+// span that ended where it started, is fitted to the audio instead of failing
+// the job. It reports how many spans it had to move so the operator can see it
+// in the log.
+func verboseJSON(result *pipeline.Result) (map[string]any, int) {
+	repaired := 0
 	segments := make([]map[string]any, 0, len(result.Segments))
-	for index, segment := range result.Segments {
-		words := make([]map[string]any, 0, len(segment.Words))
-		for _, word := range segment.Words {
-			words = append(words, map[string]any{
-				"word":  word.Text,
-				"start": word.Start,
-				"end":   word.End,
-			})
+	for _, segment := range result.Segments {
+		text := strings.TrimSpace(segment.Text)
+		if text == "" {
+			// Silo skips empty segments itself; sending an untimed one is noise.
+			continue
 		}
+		start, end, ok := cueSpan(segment.Start, segment.End, result.DurationSeconds)
+		if !ok {
+			repaired++
+			continue
+		}
+		if start != segment.Start || end != segment.End {
+			repaired++
+		}
+		words := timedWords(segment.Words, result.DurationSeconds)
 		segments = append(segments, map[string]any{
-			"id":    index,
+			"id":    len(segments),
 			"seek":  0,
-			"start": segment.Start,
-			"end":   segment.End,
-			"text":  segment.Text,
+			"start": start,
+			"end":   end,
+			"text":  text,
 			"words": words,
 		})
 	}
-	words := make([]map[string]any, 0, len(result.Words))
-	for _, word := range result.Words {
-		words = append(words, map[string]any{
-			"word":  word.Text,
-			"start": word.Start,
-			"end":   word.End,
-		})
-	}
+	words := timedWords(result.Words, result.DurationSeconds)
 	text := result.Text
-	if len(result.Words) == 0 && len(segments) == 0 {
+	if len(words) == 0 && len(segments) == 0 {
 		// Never send text without timed segments: Silo fails such a chunk.
 		text = ""
 	}
@@ -317,7 +351,66 @@ func verboseJSON(result *pipeline.Result) map[string]any {
 		"text":     text,
 		"segments": segments,
 		"words":    words,
+	}, repaired
+}
+
+// cueSpan fits one cue into the audio and reports whether it can be sent at
+// all. A cue that is empty, non-finite or entirely past the end of the audio
+// cannot be, and is dropped by the caller.
+func cueSpan(start, end, duration float64) (float64, float64, bool) {
+	if !finite(start) || !finite(end) {
+		return 0, 0, false
 	}
+	if duration > 0 && start >= duration {
+		return 0, 0, false
+	}
+	if start < 0 {
+		start = 0
+	}
+	if end < start {
+		end = start
+	}
+	if duration > 0 && end > duration {
+		end = duration
+	}
+	if end <= start {
+		end = start + shortestCue
+		if duration > 0 && end > duration {
+			end = duration
+			start = math.Max(0, end-shortestCue)
+		}
+	}
+	return start, end, end > start
+}
+
+// timedWords renders the word timings, dropping the ones a player could not
+// use: an untimed or backwards word is worse than no word.
+func timedWords(words []cues.Word, duration float64) []map[string]any {
+	out := make([]map[string]any, 0, len(words))
+	for _, word := range words {
+		text := strings.TrimSpace(word.Text)
+		if text == "" || !finite(word.Start) || !finite(word.End) {
+			continue
+		}
+		start := math.Max(word.Start, 0)
+		end := word.End
+		if duration > 0 && end > duration {
+			end = duration
+		}
+		if end <= start {
+			continue
+		}
+		out = append(out, map[string]any{
+			"word":  text,
+			"start": start,
+			"end":   end,
+		})
+	}
+	return out
+}
+
+func finite(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0)
 }
 
 // workerError adapts the worker's structured failures to HTTP statuses.

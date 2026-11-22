@@ -129,6 +129,22 @@ endpoint returns are there for every other client of the endpoint, and follow
 the usual subtitle rules (break at sentence ends, at long pauses, and at two
 lines of ~42 characters).
 
+Two things about this arrangement are worth knowing when something looks stuck:
+
+- **Silo starts this plugin lazily and stops it again after half an hour of no
+  plugin traffic.** The transcription call is plain HTTP to an absolute base
+  URL, so it never reaches the host and cannot wake a stopped process: the first
+  subtitle job after a quiet spell would fail with *"The server couldn't reach
+  the AI provider"* until something else started the plugin again. To keep the
+  endpoint answering, the plugin makes one cheap host call every ten minutes,
+  well inside the idle window.
+- **A cue with a bad span fails the whole job.** Silo validates every segment it
+  receives and treats a negative start, or an end at or before its start, as an
+  unusable chunk — and an unusable chunk is not retried. Align legitimately
+  nudges the first word of a chunk a few milliseconds before zero, so timings
+  are fitted to the audio before they are answered rather than returned as they
+  came. The plugin log says when that happened (`repaired cue timings`).
+
 ## Limitations
 
 - **Align covers nine languages.** Outside them, word timings stay as the

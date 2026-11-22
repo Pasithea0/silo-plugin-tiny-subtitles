@@ -16,6 +16,9 @@ done
 printf 'stub worker ready: model dir %s, engines %s\n' "$model_dir" "$engines" >&2
 
 words='"words":[{"text":"And","start":0.24,"end":0.52},{"text":"so","start":0.56,"end":1.04},{"text":"my","start":1.04,"end":1.25}]'
+# What a real recognizer (and Align) does at a chunk edge: the first word's
+# start lands a few milliseconds before the first sample of the audio.
+words_edge='"words":[{"text":"And","start":-0.06,"end":0.52},{"text":"so","start":0.56,"end":1.04}]'
 
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -40,6 +43,9 @@ while IFS= read -r line; do
       case "$line" in
         *fail*)
           printf '{"id":%s,"ok":false,"error":"stub could not decode the audio","kind":"bad_audio"}\n' "$id"
+          ;;
+        *edge*)
+          printf '{"id":%s,"ok":true,"result":{"engine":"voz","text":"And so","language":"en","durationSeconds":11.0,"engineSeconds":0.9,"realtimeFactor":12.2,%s}}\n' "$id" "$words_edge"
           ;;
         *)
           printf '{"id":%s,"ok":true,"result":{"engine":"voz","text":"And so my","language":"en","durationSeconds":11.0,"engineSeconds":0.9,"realtimeFactor":12.2,%s}}\n' "$id" "$words"
