@@ -52,4 +52,10 @@ print(f"  {out}")
 PY
 
 ( cd "$outdir" && sha256sum "${name}.zip" > "${name}.zip.sha256" )
-echo "wrote ${outdir}/${name}.zip"
+
+# The bare binary is what a plugin catalog points at: the host downloads one
+# file per platform, not an archive. Its checksum goes beside it so a catalog
+# can be built without downloading anything.
+cp "$stage/plugin" "$outdir/plugin-${goos}-${goarch}"
+( cd "$outdir" && sha256sum "plugin-${goos}-${goarch}" > "plugin-${goos}-${goarch}.sha256" )
+echo "wrote ${outdir}/${name}.zip and ${outdir}/plugin-${goos}-${goarch}"

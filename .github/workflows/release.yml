@@ -41,6 +41,9 @@ jobs:
       - name: Build packages
         run: VERSION="${{ steps.version.outputs.version }}" make package-all
 
+      - name: Collect binary checksums
+        run: cat dist/plugin-*.sha256 > dist/checksums.txt && cat dist/checksums.txt
+
       - name: Note the packages in the release body
         run: |
           {
@@ -70,4 +73,6 @@ jobs:
           files: |
             dist/*.zip
             dist/*.sha256
+            dist/plugin-linux-*
+            dist/checksums.txt
           generate_release_notes: true
