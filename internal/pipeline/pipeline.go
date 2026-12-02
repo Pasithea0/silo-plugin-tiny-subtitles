@@ -164,6 +164,10 @@ func (p *Pipeline) Run(ctx context.Context, request Request) (*Result, error) {
 	if result.DurationSeconds > 0 {
 		words = clampWords(words, result.DurationSeconds)
 	}
+	// Align refines each word on its own and can return them out of order or
+	// overlapping; the words are answered alongside the cues, so they are put
+	// back in order here rather than only when cues are built from them.
+	words = cues.Order(words)
 
 	switch {
 	case len(words) > 0:

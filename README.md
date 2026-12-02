@@ -143,7 +143,10 @@ Two things about this arrangement are worth knowing when something looks stuck:
   unusable chunk — and an unusable chunk is not retried. Align legitimately
   nudges the first word of a chunk a few milliseconds before zero, so timings
   are fitted to the audio before they are answered rather than returned as they
-  came. The plugin log says when that happened (`repaired cue timings`).
+  came. Cues are also emitted strictly in order, each starting no earlier than
+  the one before it ended, so a short cue stretched to a readable length can
+  never run over its neighbour. The plugin log says when either repair happened
+  (`repaired cue timings`).
 
 ## Limitations
 

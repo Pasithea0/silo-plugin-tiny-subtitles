@@ -306,21 +306,26 @@ const shortestCue = 0.05
 //
 // Silo validates every segment it receives and treats one bad span as a failed
 // chunk, which fails the whole subtitle job and is not retried: `start < 0` or
-// `end <= start` on any cue with text is enough. The repair below makes that
-// impossible to emit — a word Align nudged a few milliseconds before zero, or a
-// span that ended where it started, is fitted to the audio instead of failing
-// the job. It reports how many spans it had to move so the operator can see it
-// in the log.
+// `end <= start` on any cue with text is enough, and a cue that starts before
+// the one before it ended is not a track. The repair below makes that impossible
+// to emit — a word Align nudged a few milliseconds before zero, a span that
+// ended where it started, or a cue that overtook its neighbour is fitted to the
+// audio instead of failing the job. It reports how many spans it had to move so
+// the operator can see it in the log.
 func verboseJSON(result *pipeline.Result) (map[string]any, int) {
 	repaired := 0
 	segments := make([]map[string]any, 0, len(result.Segments))
+	// Cues are emitted in order, each starting no earlier than the previous
+	// one ended: a cue that overtakes its neighbour would put two subtitles
+	// on screen at once, out of order.
+	previousEnd := 0.0
 	for _, segment := range result.Segments {
 		text := strings.TrimSpace(segment.Text)
 		if text == "" {
 			// Silo skips empty segments itself; sending an untimed one is noise.
 			continue
 		}
-		start, end, ok := cueSpan(segment.Start, segment.End, result.DurationSeconds)
+		start, end, ok := cueSpanAfter(segment.Start, segment.End, result.DurationSeconds, previousEnd)
 		if !ok {
 			repaired++
 			continue
@@ -328,6 +333,7 @@ func verboseJSON(result *pipeline.Result) (map[string]any, int) {
 		if start != segment.Start || end != segment.End {
 			repaired++
 		}
+		previousEnd = end
 		words := timedWords(segment.Words, result.DurationSeconds)
 		segments = append(segments, map[string]any{
 			"id":    len(segments),
@@ -381,6 +387,35 @@ func cueSpan(start, end, duration float64) (float64, float64, bool) {
 		}
 	}
 	return start, end, end > start
+}
+
+// cueSpanAfter fits one cue into the audio at or after floor, where floor is
+// the end of the cue before it. It reports false for a cue that cannot be
+// expressed without overtaking the previous one or running past the end of the
+// audio, which the caller drops.
+func cueSpanAfter(start, end, duration, floor float64) (float64, float64, bool) {
+	start, end, ok := cueSpan(start, end, duration)
+	if !ok {
+		return 0, 0, false
+	}
+	if start < floor {
+		start = floor
+		if end <= start {
+			end = start + shortestCue
+		}
+		if duration > 0 {
+			if start >= duration {
+				return 0, 0, false
+			}
+			if end > duration {
+				end = duration
+			}
+		}
+		if end <= start {
+			return 0, 0, false
+		}
+	}
+	return start, end, true
 }
 
 // timedWords renders the word timings, dropping the ones a player could not

@@ -74,13 +74,17 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-// Build groups words into cues. Words need not arrive ordered: a recognizer
-// and Align both refine a word's start independently of its neighbours, so
-// Build sorts them and repairs timings as it goes. Every cue it returns is
-// usable as a subtitle span: it starts at or after zero and it ends after it
-// starts, which is what Silo validates before it accepts a chunk.
-func Build(words []Word, options Options) []Segment {
-	opts := options.withDefaults()
+// minWordDuration is the shortest span a word may keep. Align can land two
+// words on the same instant, and a cue built from them would end where it
+// starts, which Silo refuses.
+const minWordDuration = 0.01
+
+// Order repairs word timings so the sequence can be carried by a subtitle
+// track: every word has text and finite timings, starts at or after zero, is
+// sorted by start, begins no earlier than the previous word ends, and ends
+// after it starts. A recognizer places each word independently and Align
+// corrects each one against the audio, so any of those can come back wrong.
+func Order(words []Word) []Word {
 	clean := make([]Word, 0, len(words))
 	for _, word := range words {
 		text := strings.TrimSpace(word.Text)
@@ -88,9 +92,8 @@ func Build(words []Word, options Options) []Segment {
 			continue
 		}
 		start, end := word.Start, word.End
-		// A recognizer or Align can place a word slightly before the first
-		// sample of the audio it was given. A cue may not start before zero,
-		// and Silo fails the whole chunk when one does.
+		// Align can place a word slightly before the first sample of the
+		// audio it was given; a word at or before zero has no span to show.
 		if start < 0 {
 			start = 0
 		}
@@ -111,6 +114,31 @@ func Build(words []Word, options Options) []Segment {
 		}
 		return clean[i].End < clean[j].End
 	})
+	previousEnd := 0.0
+	for i := range clean {
+		if clean[i].Start < previousEnd {
+			clean[i].Start = previousEnd
+		}
+		if clean[i].End < clean[i].Start+minWordDuration {
+			clean[i].End = clean[i].Start + minWordDuration
+		}
+		previousEnd = clean[i].End
+	}
+	return clean
+}
+
+// Build groups words into cues. Words need not arrive ordered: a recognizer
+// and Align both refine a word's start independently of its neighbours, so
+// Build orders them first (see Order). Every cue it returns is usable as a
+// subtitle span: it starts at or after zero, it ends after it starts, and it
+// never runs past the cue that follows it, which is what Silo validates
+// before it accepts a chunk.
+func Build(words []Word, options Options) []Segment {
+	opts := options.withDefaults()
+	clean := Order(words)
+	if len(clean) == 0 {
+		return nil
+	}
 
 	var (
 		segments []Segment
@@ -161,8 +189,11 @@ func currentDuration(current []Word, next Word) float64 {
 	return next.End - current[0].Start
 }
 
-// applyMinimumDuration stretches a cue that would flash by, as long as the
-// next cue's first word leaves room for it.
+// applyMinimumDuration stretches a cue that would flash by, but only into the
+// silence that follows it: a cue may never end after the next one starts, and
+// a cue that has no room to grow stays short. Growing past the next cue puts
+// two subtitles on screen at once, which players render out of order and Silo
+// rejects.
 func applyMinimumDuration(segments []Segment, opts Options) {
 	for i := range segments {
 		if segments[i].End-segments[i].Start >= opts.MinDuration {
@@ -176,9 +207,6 @@ func applyMinimumDuration(segments []Segment, opts Options) {
 		}
 		if limit > segments[i].End {
 			segments[i].End = limit
-		}
-		if segments[i].End-segments[i].Start < opts.MinDuration {
-			segments[i].End = segments[i].Start + opts.MinDuration
 		}
 	}
 }

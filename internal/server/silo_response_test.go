@@ -157,6 +157,39 @@ func TestVerboseJSONKeepsWhatItRepairs(t *testing.T) {
 	}
 }
 
+func TestVerboseJSONKeepsSegmentsInOrder(t *testing.T) {
+	// Reported in #1: one segment started at 11.36 while the segment before
+	// it still ended at 11.394. Whatever built the cues, the answer must not
+	// hand Silo a cue that overtakes its neighbour.
+	payload, repaired := verboseJSON(&pipeline.Result{
+		DurationSeconds: 30,
+		Segments: []cues.Segment{
+			{Start: 10.9, End: 11.394, Text: "first"},
+			{Start: 11.36, End: 11.8, Text: "second"},
+			{Start: 11.7, End: 12.0, Text: "third"},
+		},
+	})
+	if repaired == 0 {
+		t.Error("repaired = 0, want the overtaking cues counted")
+	}
+	segments, _ := payload["segments"].([]map[string]any)
+	if len(segments) != 3 {
+		t.Fatalf("segments = %+v, want all three kept", segments)
+	}
+	previousEnd := -1.0
+	for _, segment := range segments {
+		start, _ := segment["start"].(float64)
+		end, _ := segment["end"].(float64)
+		if start < previousEnd {
+			t.Errorf("segment %v starts at %v, before the previous one ends at %v", segment["id"], start, previousEnd)
+		}
+		if end <= start {
+			t.Errorf("segment %v has no span: %+v", segment["id"], segment)
+		}
+		previousEnd = end
+	}
+}
+
 func TestVerboseJSONSpeechFreeChunkIsEmpty(t *testing.T) {
 	// A chunk with no speech must not carry text: Silo fails text that has no
 	// timed segment to show it in.

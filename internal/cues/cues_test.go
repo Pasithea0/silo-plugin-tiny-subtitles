@@ -200,6 +200,59 @@ func TestMinimumDurationDoesNotSwallowSilence(t *testing.T) {
 	}
 }
 
+func TestBuildNeverStretchesACueOverTheNext(t *testing.T) {
+	// Reported in #1: a cue too short to read was stretched to the minimum
+	// duration and ran over the cue that followed it (a segment ended at
+	// 11.394 while the next one started at 11.36). A track is played in
+	// order, so a cue may never end after the next one starts, even when the
+	// alternative is a cue that is shorter than the minimum.
+	words := []Word{
+		{Text: "Extraordinarily long sentence.", Start: 11.0, End: 11.194},
+		{Text: "Next", Start: 11.36, End: 11.7},
+	}
+	segments := Build(words, Options{})
+	if len(segments) != 2 {
+		t.Fatalf("segments = %+v, want two cues", segments)
+	}
+	if segments[0].End > segments[1].Start {
+		t.Errorf("first cue ends at %v, past the next cue at %v", segments[0].End, segments[1].Start)
+	}
+}
+
+func TestOrderRepairsAlignTimings(t *testing.T) {
+	// Align corrects each word on its own, so it can return them out of
+	// order, before zero, or overlapping its neighbour. Order makes the
+	// sequence something a subtitle track can carry.
+	words := Order([]Word{
+		{Text: "third", Start: 11.36, End: 11.5},
+		{Text: "first", Start: -0.077, End: 0.4},
+		{Text: "second", Start: 0.39, End: 11.394},
+		{Text: "past", Start: 11.394, End: 11.2},
+	})
+	if len(words) != 4 {
+		t.Fatalf("words = %+v, want all four kept", words)
+	}
+	if words[0].Text != "first" || words[1].Text != "second" || words[2].Text != "third" {
+		t.Fatalf("word order = %q %q %q %q", words[0].Text, words[1].Text, words[2].Text, words[3].Text)
+	}
+	previousEnd := -1.0
+	for _, word := range words {
+		if word.Start < 0 {
+			t.Errorf("%q starts before the audio at %v", word.Text, word.Start)
+		}
+		if word.Start < previousEnd {
+			t.Errorf("%q starts at %v, before the previous word ends at %v", word.Text, word.Start, previousEnd)
+		}
+		if word.End <= word.Start {
+			t.Errorf("%q has no span: %+v", word.Text, word)
+		}
+		previousEnd = word.End
+	}
+	if words[0].Start != 0 {
+		t.Errorf("first word starts at %v, want 0", words[0].Start)
+	}
+}
+
 func TestWrap(t *testing.T) {
 	if got := Wrap("short line", 42); got != "short line" {
 		t.Errorf("Wrap of a short line = %q", got)
